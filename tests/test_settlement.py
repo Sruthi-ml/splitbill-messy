@@ -1,0 +1,133 @@
+import os
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.currency_utils import format_paise, parse_paise
+from app.main import create_app
+from app.notifications import format_summary
+from app.settlement_engine import settle, split_shares
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("SPLITBILL_DB", os.path.join(tmp_path, "test.db"))
+    return TestClient(create_app())
+
+
+def make_group(client, people):
+    return client.post("/groups", json={"name": "Trip", "participants": people}).json()["id"]
+
+
+def add(client, group_id, **body):
+    return client.post(f"/groups/{group_id}/expenses", json=body)
+
+
+def settlement(client, group_id):
+    return client.get(f"/groups/{group_id}/settlement").json()["transfers"]
+
+
+def test_leftover_rupee_goes_to_earlier_names(client):
+    gid = make_group(client, ["Dev", "Rhea", "Asha"])
+    add(client, gid, payer="Asha", amount="100.00", description="d",
+        participants=["Dev", "Rhea", "Asha"])
+    assert settlement(client, gid) == [
+        {"from": "Dev", "to": "Asha", "amount": "34.00"},
+        {"from": "Rhea", "to": "Asha", "amount": "33.00"},
+    ]
+
+
+def test_omitted_participants_means_whole_group_in_order(client):
+    gid = make_group(client, ["Dev", "Rhea", "Asha"])
+    add(client, gid, payer="Asha", amount="100.00", description="d")
+    assert settlement(client, gid)[0] == {"from": "Dev", "to": "Asha", "amount": "34.00"}
+
+
+def test_paying_only_for_yourself_makes_no_transfer(client):
+    gid = make_group(client, ["Dev", "Asha"])
+    add(client, gid, payer="Asha", amount="40.00", description="d", participants=["Asha"])
+    assert settlement(client, gid) == []
+
+
+def test_payer_outside_group_rejected(client):
+    gid = make_group(client, ["Dev", "Asha"])
+    assert add(client, gid, payer="Zed", amount="10.00", description="d").status_code in (400, 422)
+
+
+def test_participant_outside_group_rejected(client):
+    gid = make_group(client, ["Dev", "Asha"])
+    response = add(client, gid, payer="Dev", amount="10.00", description="d", participants=["Zed"])
+    assert response.status_code in (400, 422)
+
+
+@pytest.mark.parametrize("amount", ["abc", "-5.00", "0.00", "nan", "inf", None, ""])
+def test_bad_amount_rejected(client, amount):
+    gid = make_group(client, ["Dev", "Asha"])
+    assert add(client, gid, payer="Dev", amount=amount, description="d").status_code in (400, 422)
+
+
+def test_missing_group_is_404(client):
+    assert client.get("/groups/999/settlement").status_code == 404
+    assert client.get("/groups/999").status_code == 404
+    assert add(client, 999, payer="A", amount="1.00", description="d").status_code == 404
+    assert client.get("/groups/999/summary").status_code == 404
+
+
+@pytest.mark.parametrize("body", [
+    {"name": "", "participants": ["A"]},
+    {"name": "  ", "participants": ["A"]},
+    {"name": "G", "participants": ["A", " "]},
+    {"name": "G", "participants": []},
+    {"name": "G", "participants": ["A", "A"]},
+    {"name": "G"},
+])
+def test_bad_group_rejected(client, body):
+    assert client.post("/groups", json=body).status_code in (400, 422)
+
+
+def test_apostrophe_names_are_stored(client):
+    gid = make_group(client, ["O'Brien", "Asha"])
+    assert client.get(f"/groups/{gid}").json()["participants"] == ["O'Brien", "Asha"]
+    add(client, gid, payer="O'Brien", amount="10.00", description="it's")
+    assert settlement(client, gid) == [{"from": "Asha", "to": "O'Brien", "amount": "5.00"}]
+
+
+def test_summary(client):
+    gid = make_group(client, ["Dev", "Asha"])
+    assert "settled" in client.get(f"/groups/{gid}/summary").json()["summary"]
+    add(client, gid, payer="Asha", amount="10.00", description="d")
+    assert "Dev pays Asha" in client.get(f"/groups/{gid}/summary").json()["summary"]
+    assert format_summary("G", []) == "G is settled"
+
+
+def test_get_group_and_non_dict_bodies(client):
+    gid = make_group(client, ["Dev", "Asha"])
+    assert client.get(f"/groups/{gid}").json()["name"] == "Trip"
+    assert client.post(f"/groups/{gid}/expenses", json=[1]).status_code in (400, 422)
+    bad = add(client, gid, payer="Dev", amount="5", description=3)
+    assert bad.status_code in (400, 422)
+    assert add(client, gid, payer="", amount="5", description="").status_code in (400, 422)
+    empty = add(client, gid, payer="Dev", amount="5", description="", participants=[])
+    assert empty.status_code in (400, 422)
+    twice = add(client, gid, payer="Dev", amount="5", description="", participants=["Dev", "Dev"])
+    assert twice.status_code in (400, 422)
+
+
+def test_multiple_expenses_net_out():
+    expenses = [
+        {"payer": "A", "amount": "30.00", "participants": ["A", "B", "C"]},
+        {"payer": "B", "amount": "30.00", "participants": ["A", "B", "C"]},
+    ]
+    expected = [
+        {"from": "C", "to": "A", "amount": "10.00"},
+        {"from": "C", "to": "B", "amount": "10.00"},
+    ]
+    assert settle(expenses, ["A", "B", "C"]) == expected
+
+
+def test_money_helpers():
+    assert parse_paise("Rs 100.50") == 10050
+    assert format_paise(5) == "0.05"
+    assert split_shares(10050, 3) == [3450, 3300, 3300]
+    with pytest.raises(ValueError):
+        parse_paise(True)

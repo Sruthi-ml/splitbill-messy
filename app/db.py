@@ -40,11 +40,11 @@ def get_conn():
 
 def insert_group(name, participants):
     conn = get_conn()
-    conn.execute(f"INSERT INTO groups (name) VALUES ('{name}')")
-    group_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
+    group_id = conn.execute("INSERT INTO groups (name) VALUES (?)", (name,)).lastrowid
     for index, person in enumerate(participants):
         conn.execute(
-            f"INSERT INTO members (group_id, name, position) VALUES ({group_id}, '{person}', {index})"
+            "INSERT INTO members (group_id, name, position) VALUES (?, ?, ?)",
+            (group_id, person, index),
         )
     conn.commit()
     return group_id
@@ -52,26 +52,26 @@ def insert_group(name, participants):
 
 def get_group(group_id):
     conn = get_conn()
-    row = conn.execute(f"SELECT id, name FROM groups WHERE id = {group_id}").fetchone()
+    row = conn.execute("SELECT id, name FROM groups WHERE id = ?", (group_id,)).fetchone()
     if row is None:
         return None
     members = conn.execute(
-        f"SELECT name FROM members WHERE group_id = {group_id} ORDER BY position"
+        "SELECT name FROM members WHERE group_id = ? ORDER BY position", (group_id,)
     ).fetchall()
-    return {"id": row["id"], "name": row["name"], "participants": [item["name"] for item in members]}
+    names = [item["name"] for item in members]
+    return {"id": row["id"], "name": row["name"], "participants": names}
 
 
 def insert_expense(group_id, payer, amount, description, participants):
     conn = get_conn()
-    conn.execute(
-        "INSERT INTO expenses (group_id, payer, amount, description) "
-        f"VALUES ({group_id}, '{payer}', '{amount}', '{description}')"
-    )
-    expense_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
+    expense_id = conn.execute(
+        "INSERT INTO expenses (group_id, payer, amount, description) VALUES (?, ?, ?, ?)",
+        (group_id, payer, amount, description),
+    ).lastrowid
     for index, person in enumerate(participants):
         conn.execute(
-            "INSERT INTO expense_shares (expense_id, name, position) "
-            f"VALUES ({expense_id}, '{person}', {index})"
+            "INSERT INTO expense_shares (expense_id, name, position) VALUES (?, ?, ?)",
+            (expense_id, person, index),
         )
     conn.commit()
     return expense_id
@@ -80,12 +80,13 @@ def insert_expense(group_id, payer, amount, description, participants):
 def list_expenses(group_id):
     conn = get_conn()
     rows = conn.execute(
-        f"SELECT id, payer, amount, description FROM expenses WHERE group_id = {group_id} ORDER BY id"
+        "SELECT id, payer, amount, description FROM expenses WHERE group_id = ? ORDER BY id",
+        (group_id,),
     ).fetchall()
     expenses = []
     for row in rows:
         shares = conn.execute(
-            f"SELECT name FROM expense_shares WHERE expense_id = {row['id']} ORDER BY position"
+            "SELECT name FROM expense_shares WHERE expense_id = ? ORDER BY position", (row["id"],)
         ).fetchall()
         expenses.append(
             {

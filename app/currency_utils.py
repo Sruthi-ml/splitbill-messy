@@ -1,15 +1,21 @@
-def to_float(value):
-    if isinstance(value, str):
-        value = value.strip().replace("Rs", "").replace("₹", "")
-    return float(value)
+from decimal import Decimal, InvalidOperation
+
+PAISE = 100
 
 
-def round_rupees(value):
-    return round(to_float(value), 2)
+def parse_paise(value):
+    """Parse a rupee amount such as "100.00" into integer paise."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError("amount")
+    text = str(value).strip().replace("Rs", "").replace("\u20b9", "").strip()
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
+        raise ValueError("amount") from None
+    if not number.is_finite():
+        raise ValueError("amount")
+    return int((number * PAISE).quantize(Decimal(1)))
 
 
-def as_money(value):
-    # Sometimes a string, sometimes a float. Callers guess.
-    if isinstance(value, str):
-        return f"{round_rupees(value):.2f}"
-    return round(value, 2)
+def format_paise(paise):
+    return f"{paise // PAISE}.{paise % PAISE:02d}"
