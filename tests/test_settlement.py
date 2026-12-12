@@ -131,3 +131,21 @@ def test_money_helpers():
     assert split_shares(10050, 3) == [3450, 3300, 3300]
     with pytest.raises(ValueError):
         parse_paise(True)
+
+
+def test_more_than_two_decimals_rejected(client):
+    gid = make_group(client, ["Dev", "Asha"])
+    assert add(client, gid, payer="Dev", amount="10.999", description="d").status_code == 400
+
+
+def test_non_string_payer_rejected(client):
+    gid = make_group(client, ["Dev", "Asha"])
+    assert add(client, gid, payer=123, amount="5.00", description="d").status_code == 400
+
+
+def test_unexpected_crash_is_500(client, monkeypatch):
+    def boom(_group_id):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("app.routes_groups.get_group", boom)
+    assert client.get("/groups/1").status_code == 500

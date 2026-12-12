@@ -14,7 +14,10 @@ def parse_paise(value):
         raise ValueError("amount") from None
     if not number.is_finite():
         raise ValueError("amount")
-    return int((number * PAISE).quantize(Decimal(1)))
+    paise = number * PAISE
+    if paise != paise.to_integral_value():
+        raise ValueError("amount")
+    return int(paise)
 
 
 def format_paise(paise):
