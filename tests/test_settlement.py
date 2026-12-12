@@ -128,7 +128,7 @@ def test_multiple_expenses_net_out():
 def test_money_helpers():
     assert parse_paise("Rs 100.50") == 10050
     assert format_paise(5) == "0.05"
-    assert split_shares(10050, 3) == [3450, 3300, 3300]
+    assert split_shares(10050, ["A", "B", "C"], {}) == [3450, 3300, 3300]
     with pytest.raises(ValueError):
         parse_paise(True)
 
@@ -149,3 +149,52 @@ def test_unexpected_crash_is_500(client, monkeypatch):
 
     monkeypatch.setattr("app.routes_groups.get_group", boom)
     assert client.get("/groups/1").status_code == 500
+
+
+def run(client, people, expenses):
+    gid = make_group(client, people)
+    for payer, amount, who in expenses:
+        add(client, gid, payer=payer, amount=amount, description="bill", participants=who)
+    return {(t["from"]): (t["to"], t["amount"]) for t in settlement(client, gid)}
+
+
+TRIO = ["Dev", "Rhea", "Asha"]
+
+
+def test_second_dinner_moves_the_leftover_rupee(client):
+    result = run(client, TRIO, [("Asha", "100.00", TRIO)] * 2)
+    assert result == {"Dev": ("Asha", "67.00"), "Rhea": ("Asha", "67.00")}
+
+
+def test_paise_do_not_count_as_a_leftover_rupee(client):
+    result = run(client, TRIO, [
+        ("Asha", "100.00", TRIO),
+        ("Rhea", "10.50", ["Rhea", "Dev"]),
+        ("Asha", "100.00", TRIO),
+    ])
+    assert result == {"Dev": ("Asha", "72.00"), "Rhea": ("Asha", "62.00")}
+
+
+def test_two_leftover_rupees_go_to_two_people(client):
+    result = run(client, TRIO, [("Asha", "5.00", TRIO)] * 2)
+    assert result == {"Dev": ("Asha", "4.00"), "Rhea": ("Asha", "3.00")}
+
+
+def test_people_off_the_bill_are_skipped(client):
+    result = run(client, TRIO, [
+        ("Asha", "11.00", ["Dev", "Rhea"]),
+        ("Asha", "10.00", ["Rhea", "Asha"]),
+    ])
+    assert result == {"Dev": ("Asha", "6.00"), "Rhea": ("Asha", "10.00")}
+
+
+def test_settlement_walks_group_in_listed_order(client):
+    people = ["Dev", "Rhea", "Asha", "Kabir"]
+    gid = make_group(client, people)
+    add(client, gid, payer="Kabir", amount="200.00", description="a", participants=["Dev", "Rhea"])
+    add(client, gid, payer="Asha", amount="100.00", description="b", participants=["Dev", "Rhea"])
+    assert settlement(client, gid) == [
+        {"from": "Dev", "to": "Asha", "amount": "100.00"},
+        {"from": "Dev", "to": "Kabir", "amount": "50.00"},
+        {"from": "Rhea", "to": "Kabir", "amount": "150.00"},
+    ]
